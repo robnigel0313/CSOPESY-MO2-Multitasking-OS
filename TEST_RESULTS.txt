@@ -1,0 +1,5 @@
+PASS C++17 build with warnings treated as errors
+PASS initialization, settings validation, and command gate
+PASS creation size limits, duplicate name, reattachment, reporting, batch controls
+PASS custom program payload, 1/50/51 instructions, execution, and finished process lookup
+PASS report snapshot and access-violation fixtures
