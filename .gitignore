@@ -1,0 +1,10 @@
+build/
+CMakeFiles/
+CMakeCache.txt
+*.exe
+*.o
+*.obj
+*.zip
+__pycache__/
+csopesy-log.txt
+csopesy-backing-store.txt
