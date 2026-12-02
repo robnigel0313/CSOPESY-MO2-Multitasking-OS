@@ -2,7 +2,7 @@ CSOPESY MO2 | MEMBER 1 HANDOFF
 Group 8
 FERRER, ANGEL JUNE
 RODRIGO, BETINA HEART
-ROB NIGEL ROGACION
+ROGACION, ROB NIGEL
 
 Entry point
   SOURCE/main.cpp
@@ -65,7 +65,7 @@ Commands
   the scheduler and quits, and is also available before initialization.
   report-util writes csopesy-log.txt into the working directory.
 
-Quick Member 1 demonstration
+Quick demonstration
   Type the following commands directly at the emulator prompt:
     initialize
     screen -c calc 256 "DECLARE n 10; ADD n n 5; PRINT("Result: " + n)"
