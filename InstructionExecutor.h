@@ -1,7 +1,7 @@
 #ifndef INSTRUCTION_EXECUTOR_H
 #define INSTRUCTION_EXECUTOR_H
 
-#include "Process.h"
+#include "ProcessControlBlock.h"
 
 enum class StepResult {
     CONTINUE,

@@ -21,6 +21,8 @@ set(
     Scheduler.cpp
     config.cpp
     ReportManager.cpp
+    BackingStore.cpp
+    MemoryManager.cpp
 )
 
 add_library(

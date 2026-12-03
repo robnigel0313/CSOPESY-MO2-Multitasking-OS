@@ -3,13 +3,17 @@
 
 #include <iostream>
 #include <sstream>
+#include <utility>
+#include <exception>
 
 ConsoleManager::ConsoleManager(Mo2Services callbacks)
-    : services(std::move(callbacks)), screenManager(processManager) {
+    : services(std::move(callbacks)),
+      screenManager(processManager) {
 }
 
 ConsoleManager::~ConsoleManager() {
     scheduler.stopScheduler();
+    processManager.setMemoryManager(nullptr);
 }
 
 void ConsoleManager::run() {
@@ -55,9 +59,7 @@ void ConsoleManager::displayMainMenu() const {
         << "  exit\n";
 }
 
-void ConsoleManager::processInput(
-    const std::string& input
-) {
+void ConsoleManager::processInput(const std::string& input) {
     std::istringstream stream(input);
 
     std::string command;
@@ -66,15 +68,10 @@ void ConsoleManager::processInput(
     std::string extra;
 
     if (
-        (
-            command == "exit" ||
-            command == "initialize"
-        ) &&
+        (command == "exit" || command == "initialize") &&
         (stream >> extra)
     ) {
-        std::cout
-            << "Unexpected command arguments.\n";
-
+        std::cout << "Unexpected command arguments.\n";
         return;
     }
 
@@ -82,31 +79,23 @@ void ConsoleManager::processInput(
         return;
     }
 
-    // Exit is available before initialization.
     if (command == "exit") {
         running = false;
         scheduler.stopScheduler();
-
         return;
     }
 
-    if (
-        !initialized &&
-        command != "initialize"
-    ) {
+    if (!initialized && command != "initialize") {
         std::cout
             << "System is not initialized.\n"
             << "Please enter 'initialize' first.\n";
-
         return;
     }
 
     if (command == "initialize") {
         if (initialized) {
-            std::cout
-                << "System is already initialized.\n";
-        }
-        else {
+            std::cout << "System is already initialized.\n";
+        } else {
             initializeSystem();
         }
 
@@ -132,40 +121,55 @@ void ConsoleManager::processInput(
 bool ConsoleManager::initializeSystem() {
     std::string errorMessage;
 
-    if (
-        !loadConfig(
-            "config.txt",
-            config,
-            errorMessage
-        )
-    ) {
+    if (!loadConfig("config.txt", config, errorMessage)) {
         std::cout
             << "\nInitialization failed!\n"
             << errorMessage
             << "\nPlease check your config.txt file.\n";
 
         initialized = false;
-
         return false;
     }
 
-    if (services.initializeMemory && !services.initializeMemory(config, errorMessage)) {
-        std::cout << "Memory initialization failed: " << errorMessage << '\n';
-        return false;
+    // Create the actual physical memory and paging manager.
+    try {
+        memoryManager = std::make_unique<MemoryManager>(
+            config.maxOverallMem,
+            config.memPerFrame,
+            "csopesy-backing-store.txt"
+        );
     }
-    scheduler.memorySnapshotProvider = services.snapshotMemory;
-
-    // Start execution immediately after successful initialization.
-    // Automatic process generation remains off until scheduler-start.
-    if (
-        !scheduler.initialize(
-            processManager,
-            config
-        )
-    ) {
+    catch (const std::exception& exception) {
         std::cout
-            << "Unable to initialize scheduler.\n";
+            << "Memory initialization failed: "
+            << exception.what()
+            << '\n';
 
+        memoryManager.reset();
+        initialized = false;
+        return false;
+    }
+
+    // All process creation paths now register virtual memory.
+    processManager.setMemoryManager(memoryManager.get());
+
+    // Scheduler snapshots now include real memory information.
+    scheduler.memorySnapshotProvider = [this]() {
+        if (memoryManager) {
+            return memoryManager->snapshot();
+        }
+
+        return MemorySnapshot{};
+    };
+
+    if (!scheduler.initialize(processManager, config)) {
+        std::cout << "Unable to initialize scheduler.\n";
+
+        processManager.setMemoryManager(nullptr);
+        memoryManager.reset();
+        scheduler.memorySnapshotProvider = {};
+
+        initialized = false;
         return false;
     }
 
@@ -179,16 +183,17 @@ bool ConsoleManager::initializeSystem() {
         << config.scheduler
         << "\nQuantum cycles: "
         << config.quantumCycles
-        << '\n';
+        << "\nTotal physical memory: "
+        << config.maxOverallMem
+        << " bytes\nFrame size: "
+        << config.memPerFrame
+        << " bytes\n";
 
     return true;
 }
 
 void ConsoleManager::runProcessScreen() {
-    while (
-        screenManager.isAttached() &&
-        running
-    ) {
+    while (screenManager.isAttached() && running) {
         std::cout << "\nPROCESS> ";
 
         std::string input;
@@ -196,7 +201,6 @@ void ConsoleManager::runProcessScreen() {
         if (!std::getline(std::cin, input)) {
             screenManager.detachScreen();
             running = false;
-
             break;
         }
 
@@ -208,9 +212,7 @@ void ConsoleManager::runProcessScreen() {
         commandStream >> screenCommand;
 
         if (commandStream >> extra) {
-            std::cout
-                << "Unexpected process command arguments.\n";
-
+            std::cout << "Unexpected process command arguments.\n";
             continue;
         }
 
@@ -232,7 +234,6 @@ void ConsoleManager::runProcessScreen() {
                 << "  process-smi\n"
                 << "  help\n"
                 << "  exit\n";
-
             continue;
         }
 

@@ -7,7 +7,9 @@
 #include "Scheduler.h"
 #include "ReportManager.h"
 #include "Mo2Services.h"
+#include "MemoryManager.h"
 
+#include <memory>
 #include <string>
 
 class ConsoleManager {
@@ -24,6 +26,9 @@ private:
     Config config{};
     Mo2Services services;
 
+    // Must outlive ProcessManager, Scheduler, and their memory callbacks.
+    std::unique_ptr<MemoryManager> memoryManager;
+
     ProcessManager processManager;
     ScreenManager screenManager;
     Scheduler scheduler;
@@ -31,9 +36,7 @@ private:
 
     void displayMainMenu() const;
 
-    void processInput(
-        const std::string& input
-    );
+    void processInput(const std::string& input);
 
     bool initializeSystem();
 

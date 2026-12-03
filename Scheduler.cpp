@@ -5,6 +5,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 Scheduler::~Scheduler() {
     stopScheduler();
@@ -375,11 +376,35 @@ void Scheduler::tickOnce() {
                     core.delayRemaining;
         }
 
-        if (result != StepResult::CONTINUE) {
-            // SLEEPING and FINISHED both release the CPU core.
-            core.currentProcess.reset();
-            core.quantumUsed = 0;
+    if (result != StepResult::CONTINUE) {
+        auto completedProcess = core.currentProcess;
+
+        bool terminated = false;
+
+    {
+        std::lock_guard<std::mutex> processGuard(
+            completedProcess->mutex
+        );
+
+        terminated =
+            completedProcess->state == ProcessState::TERMINATED;
+    }
+
+    // Sleeping processes keep their virtual memory.
+    // Terminated processes release all resident and paged-out memory.
+    if (terminated) {
+        if (!processManager->unregisterProcessMemory(
+                completedProcess->pid
+            )) {
+            engineError =
+                "Unable to release memory for PID " +
+                std::to_string(completedProcess->pid);
         }
+    }
+
+    core.currentProcess.reset();
+    core.quantumUsed = 0;
+}
     }
 
     // Generate at the end of the CPU cycle.
@@ -409,7 +434,8 @@ void Scheduler::tickOnce() {
         processManager->createProcess(
             processName,
             schedulerConfig.minIns,
-            schedulerConfig.maxIns
+            schedulerConfig.maxIns,
+            schedulerConfig.minMemPerProc
         );
 
         nextBatchTick =

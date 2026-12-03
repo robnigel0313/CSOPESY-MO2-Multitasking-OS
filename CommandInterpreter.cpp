@@ -123,10 +123,22 @@ void CommandInterpreter::handleScreenCommand(std::istringstream& input) {
     std::uint64_t bytes = 0;
     const auto end = memoryToken.data() + memoryToken.size();
     const auto parsed = std::from_chars(memoryToken.data(), end, bytes);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !isValidMemorySize(bytes)) {
-        std::cout << "invalid memory allocation\n";
-        return;
-    }
+    if (
+        parsed.ec != std::errc{} ||
+        parsed.ptr != end ||
+        !isValidMemorySize(bytes) ||
+        bytes < config.minMemPerProc ||
+        bytes > config.maxMemPerProc
+) {
+    std::cout
+        << "invalid memory allocation\n"
+        << "Allowed process memory: "
+        << config.minMemPerProc
+        << " to "
+        << config.maxMemPerProc
+        << " bytes.\n";
+    return;
+}
     std::string payload;
     std::getline(input >> std::ws, payload);
     if (option == "-s" && !payload.empty()) {
@@ -145,7 +157,8 @@ void CommandInterpreter::handleScreenCommand(std::istringstream& input) {
             process = processManager.createProcess(name, config.minIns, config.maxIns, bytes);
         }
         if (!process) {
-            std::cout << "Process creation failed. The name may already exist.\n";
+            std::cout << "Process creation failed. The name may already exist.\n"<< "Check whether the process name already exists "
+        << "or memory registration failed.\n";
         } else {
             screenManager.openScreen(process);
         }

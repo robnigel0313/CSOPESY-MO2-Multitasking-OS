@@ -4,10 +4,15 @@
 #include "Instruction.h"
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <unordered_map>
+#include <vector>
+
+class MemoryManager;
 
 enum class ProcessState {
     NEW,
@@ -20,7 +25,6 @@ enum class ProcessState {
 // A saved position inside the main program or a FOR body.
 struct LoopFrame {
     const std::vector<Instruction>* block = nullptr;
-
     std::size_t index = 0;
     std::uint64_t remaining = 1;
 };
@@ -46,6 +50,7 @@ struct ProcessSnapshot {
 
     std::unordered_map<std::string, std::uint16_t> variables;
     std::vector<std::string> logs;
+
     std::uint64_t virtualMemoryBytes = 64;
     std::optional<MemoryViolation> memoryViolation;
 };
@@ -63,10 +68,23 @@ struct Process {
     std::uint64_t totalInstructions = 0;
     std::uint64_t wakeUpTick = 0;
 
+    // Retained for compatibility with existing screens and reports.
     std::unordered_map<std::string, std::uint16_t> variables;
+
     std::vector<std::string> logs;
+
     std::uint64_t virtualMemoryBytes = 64;
     std::optional<MemoryViolation> memoryViolation;
+
+    // Simulated memory integration.
+    // Each variable occupies two bytes in the process's virtual memory.
+    std::unordered_map<std::string, std::uint64_t> variableAddresses;
+
+    std::uint64_t nextVariableAddress = 0;
+
+    // Shared MemoryManager owned by ConsoleManager.
+    // Process does not own or delete this pointer.
+    MemoryManager* memoryManager = nullptr;
 
     // Immutable program shared by its saved loop frames.
     std::shared_ptr<const std::vector<Instruction>> instructions;

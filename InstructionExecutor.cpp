@@ -1,4 +1,5 @@
 #include "InstructionExecutor.h"
+#include "MemoryManager.h"
 
 #include <algorithm>
 #include <ctime>
@@ -7,9 +8,9 @@
 #include <sstream>
 #include <stdexcept>
 
+// Removes completed frames or starts their next repetition.
 namespace {
 
-// Removes completed frames or starts their next repetition.
 void normalize(Process& process) {
     while (!process.loopStack.empty()) {
         LoopFrame& frame = process.loopStack.back();
@@ -28,16 +29,143 @@ void normalize(Process& process) {
     }
 }
 
-std::uint16_t readOperand(
+// Records an invalid simulated memory access.
+void recordMemoryViolation(
     Process& process,
-    const Operand& operand
+    std::uint64_t address
 ) {
-    if (operand.isVariable) {
-        // operator[] creates an undeclared variable with value 0.
-        return process.variables[operand.variable];
+    process.memoryViolation = MemoryViolation{
+        address,
+        std::chrono::system_clock::now()
+    };
+
+    process.state = ProcessState::TERMINATED;
+    process.assignedCore = -1;
+}
+
+// Assigns a two-byte virtual address to a variable.
+bool getVariableAddress(
+    Process& process,
+    const std::string& name,
+    std::uint64_t& address
+) {
+    auto existing = process.variableAddresses.find(name);
+
+    if (existing != process.variableAddresses.end()) {
+        address = existing->second;
+        return true;
     }
 
-    return operand.literal;
+    if (process.memoryManager == nullptr) {
+        return true;
+    }
+
+    const std::uint64_t next = process.nextVariableAddress;
+
+    if (
+        next > process.virtualMemoryBytes ||
+        process.virtualMemoryBytes - next < 2
+    ) {
+        recordMemoryViolation(process, next);
+        return false;
+    }
+
+    address = next;
+
+    process.variableAddresses.emplace(name, address);
+
+    process.nextVariableAddress += 2;
+
+    return true;
+}
+
+// Reads a variable from simulated memory.
+bool readVariable(
+    Process& process,
+    const std::string& name,
+    std::uint16_t& value
+) {
+    if (process.memoryManager == nullptr) {
+        // Compatibility fallback if memory management is not attached.
+        value = process.variables[name];
+        return true;
+    }
+
+    std::uint64_t address = 0;
+
+    if (!getVariableAddress(process, name, address)) {
+        return false;
+    }
+
+    MemoryAccessResult result =
+        process.memoryManager->readUint16(
+            process.pid,
+            address,
+            value
+        );
+
+    if (!result.success()) {
+        recordMemoryViolation(process, address);
+        return false;
+    }
+
+    // Keep the existing variable map synchronized for other components.
+    process.variables[name] = value;
+
+    return true;
+}
+
+// Writes a variable to simulated memory.
+bool writeVariable(
+    Process& process,
+    const std::string& name,
+    std::uint16_t value
+) {
+    if (process.memoryManager == nullptr) {
+        process.variables[name] = value;
+        return true;
+    }
+
+    std::uint64_t address = 0;
+
+    if (!getVariableAddress(process, name, address)) {
+        return false;
+    }
+
+    MemoryAccessResult result =
+        process.memoryManager->writeUint16(
+            process.pid,
+            address,
+            value
+        );
+
+    if (!result.success()) {
+        recordMemoryViolation(process, address);
+        return false;
+    }
+
+    // Keep the existing variable map synchronized for other components.
+    process.variables[name] = value;
+
+    return true;
+}
+
+// Reads either a literal or a variable operand.
+bool readOperand(
+    Process& process,
+    const Operand& operand,
+    std::uint16_t& value
+) {
+    if (operand.isVariable) {
+        return readVariable(
+            process,
+            operand.variable,
+            value
+        );
+    }
+
+    value = operand.literal;
+    return true;
 }
 
 std::string createLogLine(
@@ -95,9 +223,7 @@ StepResult InstructionExecutor::executeStep(
     }
 
     if (!process.instructions) {
-        throw std::logic_error(
-            "Process has no program"
-        );
+        throw std::logic_error("Process has no program");
     }
 
     normalize(process);
@@ -105,7 +231,6 @@ StepResult InstructionExecutor::executeStep(
     const Instruction* nextInstruction = nullptr;
 
     // Traverse FOR metadata until one executable instruction is found.
-    // The entire FOR body is never executed in one scheduler call.
     while (!process.loopStack.empty()) {
         LoopFrame& frame = process.loopStack.back();
 
@@ -136,7 +261,10 @@ StepResult InstructionExecutor::executeStep(
     if (nextInstruction == nullptr) {
         process.state = ProcessState::TERMINATED;
         process.assignedCore = -1;
+
         process.variables.clear();
+        process.variableAddresses.clear();
+        process.loopStack.clear();
 
         return StepResult::FINISHED;
     }
@@ -147,18 +275,24 @@ StepResult InstructionExecutor::executeStep(
     const Instruction& instruction = *nextInstruction;
 
     switch (instruction.type) {
+
         case InstructionType::PRINT: {
             std::string message = instruction.message;
 
             if (!instruction.printVariable.empty()) {
-                message += std::to_string(
-                    process.variables[
-                        instruction.printVariable
-                    ]
-                );
+                std::uint16_t value = 0;
+
+                if (!readVariable(
+                        process,
+                        instruction.printVariable,
+                        value
+                    )) {
+                    return StepResult::FINISHED;
+                }
+
+                message += std::to_string(value);
             }
 
-            // Store privately. The screen decides when to display it.
             process.logs.push_back(
                 createLogLine(message, coreId)
             );
@@ -167,44 +301,74 @@ StepResult InstructionExecutor::executeStep(
         }
 
         case InstructionType::DECLARE: {
-            process.variables[instruction.destination] =
-                instruction.initialValue;
+            if (!writeVariable(
+                    process,
+                    instruction.destination,
+                    instruction.initialValue
+                )) {
+                return StepResult::FINISHED;
+            }
 
             break;
         }
 
         case InstructionType::ADD: {
-            const std::uint16_t left =
-                readOperand(process, instruction.left);
+            std::uint16_t left = 0;
+            std::uint16_t right = 0;
 
-            const std::uint16_t right =
-                readOperand(process, instruction.right);
+            if (
+                !readOperand(process, instruction.left, left) ||
+                !readOperand(process, instruction.right, right)
+            ) {
+                return StepResult::FINISHED;
+            }
 
-            // Use a wider intermediate before clamping.
             const unsigned int result =
                 static_cast<unsigned int>(left) + right;
 
-            process.variables[instruction.destination] =
+            const std::uint16_t finalValue =
                 static_cast<std::uint16_t>(
                     std::min(65535u, result)
                 );
+
+            if (!writeVariable(
+                    process,
+                    instruction.destination,
+                    finalValue
+                )) {
+                return StepResult::FINISHED;
+            }
 
             break;
         }
 
         case InstructionType::SUBTRACT: {
-            const int left =
-                readOperand(process, instruction.left);
+            std::uint16_t left = 0;
+            std::uint16_t right = 0;
 
-            const int right =
-                readOperand(process, instruction.right);
+            if (
+                !readOperand(process, instruction.left, left) ||
+                !readOperand(process, instruction.right, right)
+            ) {
+                return StepResult::FINISHED;
+            }
 
-            const int result = left - right;
+            const int result =
+                static_cast<int>(left) -
+                static_cast<int>(right);
 
-            process.variables[instruction.destination] =
+            const std::uint16_t finalValue =
                 static_cast<std::uint16_t>(
                     std::max(0, result)
                 );
+
+            if (!writeVariable(
+                    process,
+                    instruction.destination,
+                    finalValue
+                )) {
+                return StepResult::FINISHED;
+            }
 
             break;
         }
@@ -213,7 +377,6 @@ StepResult InstructionExecutor::executeStep(
             const std::uint64_t maximumTick =
                 std::numeric_limits<std::uint64_t>::max();
 
-            // Prevent unsigned overflow near the tick counter's limit.
             if (
                 tick >
                 maximumTick - instruction.sleepTicks
@@ -248,11 +411,10 @@ StepResult InstructionExecutor::executeStep(
         process.state = ProcessState::TERMINATED;
         process.assignedCore = -1;
 
-        // Runtime variables remain until execution finishes.
         process.variables.clear();
+        process.variableAddresses.clear();
         process.loopStack.clear();
 
-        // Identity, instruction count and PRINT logs remain available.
         return StepResult::FINISHED;
     }
 

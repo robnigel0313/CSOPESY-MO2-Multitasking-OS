@@ -1,14 +1,19 @@
 #ifndef PROCESS_MANAGER_H
 #define PROCESS_MANAGER_H
 
-#include "Process.h"
+#include "ProcessControlBlock.h"
 #include "InstructionGenerator.h"
+#include "MemoryManager.h"
 
 class ProcessManager {
 public:
     explicit ProcessManager(
         std::uint64_t seed = std::random_device{}()
     );
+
+    // Connects the physical and virtual memory manager.
+    // Call before the scheduler starts or processes are created.
+    void setMemoryManager(MemoryManager* manager);
 
     std::shared_ptr<Process> createProcess(
         const std::string& name,
@@ -17,12 +22,14 @@ public:
         std::uint64_t memoryBytes = 64
     );
 
-    // Installs an already validated custom program.
     std::shared_ptr<Process> createProcessWithProgram(
         const std::string& name,
         std::vector<Instruction> program,
         std::uint64_t memoryBytes = 64
     );
+
+    // Releases a process's memory after termination.
+    bool unregisterProcessMemory(int pid);
 
     std::shared_ptr<Process> findProcessByName(
         const std::string& name
@@ -32,22 +39,17 @@ public:
         int pid
     ) const;
 
-    // Returns live handles for scheduler ownership.
-    // Lock Process::mutex before accessing mutable fields.
     std::vector<std::shared_ptr<Process>>
     getAllProcesses() const;
 
-    // Returns independent value copies for UI/report readers.
     std::vector<ProcessSnapshot> getSnapshots() const;
 
-    bool processExists(
-        const std::string& name
-    ) const;
+    bool processExists(const std::string& name) const;
 
     std::size_t getProcessCount() const;
-
+    MemoryManager* getMemoryManager() const;
+    
 private:
-    // Called while the registry mutex is already locked.
     std::shared_ptr<Process> insert(
         const std::string& name,
         std::vector<Instruction> program,
@@ -62,6 +64,8 @@ private:
 
     std::mt19937_64 random;
     InstructionGenerator generator;
+
+    MemoryManager* memoryManager = nullptr;
 };
 
 #endif
