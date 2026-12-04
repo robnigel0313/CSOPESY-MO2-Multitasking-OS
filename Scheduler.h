@@ -103,6 +103,8 @@ private:
     std::deque<std::shared_ptr<Process>> ready;
     std::unordered_set<int> known;
 
+    std::vector<std::uint64_t> batchSizes;
+    std::mt19937_64 memoryRandom{std::random_device{}()};
     bool generating = false;
 
     std::uint64_t cpuTick = 0;

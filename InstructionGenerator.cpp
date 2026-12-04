@@ -1,4 +1,5 @@
 #include "InstructionGenerator.h"
+#include "config.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -11,7 +12,8 @@ InstructionGenerator::InstructionGenerator(
 
 std::vector<Instruction> InstructionGenerator::generate(
     const std::string& processName,
-    std::uint64_t length
+    std::uint64_t length,
+    std::uint64_t memoryBytes
 ) {
     if (
         length == 0 ||
@@ -22,6 +24,8 @@ std::vector<Instruction> InstructionGenerator::generate(
         );
     }
 
+    if (memoryBytes != 0 && !isValidMemorySize(memoryBytes)) throw std::invalid_argument("Invalid process memory");
+
     // Avoid allocating billions of instruction nodes.
     // The body is randomized once, before execution.
     constexpr std::uint64_t chunkSize = 256;
@@ -29,7 +33,7 @@ std::vector<Instruction> InstructionGenerator::generate(
     if (length > chunkSize) {
         std::vector<Instruction> program{
             Instruction::loop(
-                block(processName, chunkSize, 1),
+                block(processName, chunkSize, 1, memoryBytes),
                 length / chunkSize
             )
         };
@@ -41,7 +45,7 @@ std::vector<Instruction> InstructionGenerator::generate(
             std::vector<Instruction> tail = block(
                 processName,
                 remainder,
-                0
+                0, memoryBytes
             );
 
             program.insert(
@@ -54,18 +58,19 @@ std::vector<Instruction> InstructionGenerator::generate(
         return program;
     }
 
-    return block(processName, length, 0);
+    return block(processName, length, 0, memoryBytes);
 }
 
 std::vector<Instruction> InstructionGenerator::block(
     const std::string& processName,
     std::uint64_t budget,
-    unsigned int depth
+    unsigned int depth,
+    std::uint64_t memoryBytes
 ) {
     std::vector<Instruction> program;
 
     while (budget != 0) {
-        const auto type = random() % 6;
+        const auto type = random() % (memoryBytes == 0 ? 6 : 8);
 
         const std::string destination =
             "v" + std::to_string(random() % 8);
@@ -104,7 +109,7 @@ std::vector<Instruction> InstructionGenerator::block(
                         block(
                             processName,
                             bodySize,
-                            depth + 1
+                            depth + 1, memoryBytes
                         ),
                         repeats
                     )
@@ -168,6 +173,19 @@ std::vector<Instruction> InstructionGenerator::block(
                     )
                 );
 
+                break;
+            }
+
+            case 6:
+            case 7: {
+                // Eight generated variable names occupy at most bytes 0..15.
+                const std::uint64_t first = memoryBytes == 64 ? 16 : 64;
+                const auto address = first + 2 * (random() % ((memoryBytes - first) / 2));
+                if (type == 6) {
+                    program.push_back(Instruction::read(destination, address));
+                } else {
+                    program.push_back(Instruction::write(address, generateOperand()));
+                }
                 break;
             }
 

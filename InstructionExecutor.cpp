@@ -2,6 +2,7 @@
 #include "MemoryManager.h"
 
 #include <algorithm>
+#include <array>
 #include <ctime>
 #include <iomanip>
 #include <limits>
@@ -43,6 +44,23 @@ void recordMemoryViolation(
     process.assignedCore = -1;
 }
 
+// Instructions that would implicitly or explicitly declare a 33rd variable are skipped.
+bool hasSymbolSpace(const Process& process, const Instruction& instruction) {
+    const std::array<const std::string*, 4> names{
+        &instruction.destination, &instruction.printVariable,
+        &instruction.left.variable, &instruction.right.variable
+    };
+    std::size_t slots = process.variableAddresses.size();
+    for (auto it = names.begin(); it != names.end(); ++it) {
+        const auto& name = **it;
+        if (name.empty() || process.variableAddresses.count(name)) continue;
+        const bool alreadyCounted = std::any_of(names.begin(), it,
+            [&](const std::string* earlier) { return *earlier == name; });
+        if (!alreadyCounted) ++slots;
+    }
+    return slots <= 32;
+}
+
 // Assigns a two-byte virtual address to a variable.
 bool getVariableAddress(
     Process& process,
@@ -53,10 +71,6 @@ bool getVariableAddress(
 
     if (existing != process.variableAddresses.end()) {
         address = existing->second;
-        return true;
-    }
-
-    if (process.memoryManager == nullptr) {
         return true;
     }
 
@@ -85,16 +99,16 @@ bool readVariable(
     const std::string& name,
     std::uint16_t& value
 ) {
-    if (process.memoryManager == nullptr) {
-        // Compatibility fallback if memory management is not attached.
-        value = process.variables[name];
-        return true;
-    }
-
     std::uint64_t address = 0;
 
     if (!getVariableAddress(process, name, address)) {
         return false;
+    }
+
+    if (process.memoryManager == nullptr) {
+        // Compatibility fallback if memory management is not attached.
+        value = process.variables[name];
+        return true;
     }
 
     MemoryAccessResult result =
@@ -105,6 +119,9 @@ bool readVariable(
         );
 
     if (!result.success()) {
+        if (result.status != MemoryAccessStatus::INVALID_ADDRESS) {
+            throw std::runtime_error("Unable to access variable memory");
+        }
         recordMemoryViolation(process, address);
         return false;
     }
@@ -121,15 +138,15 @@ bool writeVariable(
     const std::string& name,
     std::uint16_t value
 ) {
-    if (process.memoryManager == nullptr) {
-        process.variables[name] = value;
-        return true;
-    }
-
     std::uint64_t address = 0;
 
     if (!getVariableAddress(process, name, address)) {
         return false;
+    }
+
+    if (process.memoryManager == nullptr) {
+        process.variables[name] = value;
+        return true;
     }
 
     MemoryAccessResult result =
@@ -140,6 +157,9 @@ bool writeVariable(
         );
 
     if (!result.success()) {
+        if (result.status != MemoryAccessStatus::INVALID_ADDRESS) {
+            throw std::runtime_error("Unable to access variable memory");
+        }
         recordMemoryViolation(process, address);
         return false;
     }
@@ -274,130 +294,157 @@ StepResult InstructionExecutor::executeStep(
 
     const Instruction& instruction = *nextInstruction;
 
-    switch (instruction.type) {
-
-        case InstructionType::PRINT: {
-            std::string message = instruction.message;
-
-            if (!instruction.printVariable.empty()) {
+    if (hasSymbolSpace(process, instruction)) {
+        switch (instruction.type) {
+            case InstructionType::READ:
+            case InstructionType::WRITE: {
+                if (!process.memoryManager) {
+                    throw std::logic_error("Memory instruction requires an attached pager");
+                }
                 std::uint16_t value = 0;
+                MemoryAccessResult access;
+                if (instruction.type == InstructionType::READ) {
+                    access = process.memoryManager->readUint16(process.pid, instruction.address, value);
+                } else {
+                    if (!readOperand(process, instruction.left, value)) return StepResult::FINISHED;
+                    access = process.memoryManager->writeUint16(process.pid, instruction.address, value);
+                }
+                if (!access.success()) {
+                    if (access.status != MemoryAccessStatus::INVALID_ADDRESS) {
+                        throw std::runtime_error("Unable to access process memory");
+                    }
+                    recordMemoryViolation(process, instruction.address);
+                    return StepResult::FINISHED;
+                }
+                if (instruction.type == InstructionType::READ &&
+                    !writeVariable(process, instruction.destination, value)) return StepResult::FINISHED;
+                break;
+            }
 
-                if (!readVariable(
+
+            case InstructionType::PRINT: {
+                std::string message = instruction.message;
+
+                if (!instruction.printVariable.empty()) {
+                    std::uint16_t value = 0;
+
+                    if (!readVariable(
+                            process,
+                            instruction.printVariable,
+                            value
+                        )) {
+                        return StepResult::FINISHED;
+                    }
+
+                    message += std::to_string(value);
+                }
+
+                process.logs.push_back(
+                    createLogLine(message, coreId)
+                );
+
+                break;
+            }
+
+            case InstructionType::DECLARE: {
+                if (!writeVariable(
                         process,
-                        instruction.printVariable,
-                        value
+                        instruction.destination,
+                        instruction.initialValue
                     )) {
                     return StepResult::FINISHED;
                 }
 
-                message += std::to_string(value);
+                break;
             }
 
-            process.logs.push_back(
-                createLogLine(message, coreId)
-            );
+            case InstructionType::ADD: {
+                std::uint16_t left = 0;
+                std::uint16_t right = 0;
 
-            break;
-        }
+                if (
+                    !readOperand(process, instruction.left, left) ||
+                    !readOperand(process, instruction.right, right)
+                ) {
+                    return StepResult::FINISHED;
+                }
 
-        case InstructionType::DECLARE: {
-            if (!writeVariable(
-                    process,
-                    instruction.destination,
-                    instruction.initialValue
-                )) {
-                return StepResult::FINISHED;
+                const unsigned int result =
+                    static_cast<unsigned int>(left) + right;
+
+                const std::uint16_t finalValue =
+                    static_cast<std::uint16_t>(
+                        std::min(65535u, result)
+                    );
+
+                if (!writeVariable(
+                        process,
+                        instruction.destination,
+                        finalValue
+                    )) {
+                    return StepResult::FINISHED;
+                }
+
+                break;
             }
 
-            break;
-        }
+            case InstructionType::SUBTRACT: {
+                std::uint16_t left = 0;
+                std::uint16_t right = 0;
 
-        case InstructionType::ADD: {
-            std::uint16_t left = 0;
-            std::uint16_t right = 0;
+                if (
+                    !readOperand(process, instruction.left, left) ||
+                    !readOperand(process, instruction.right, right)
+                ) {
+                    return StepResult::FINISHED;
+                }
 
-            if (
-                !readOperand(process, instruction.left, left) ||
-                !readOperand(process, instruction.right, right)
-            ) {
-                return StepResult::FINISHED;
+                const int result =
+                    static_cast<int>(left) -
+                    static_cast<int>(right);
+
+                const std::uint16_t finalValue =
+                    static_cast<std::uint16_t>(
+                        std::max(0, result)
+                    );
+
+                if (!writeVariable(
+                        process,
+                        instruction.destination,
+                        finalValue
+                    )) {
+                    return StepResult::FINISHED;
+                }
+
+                break;
             }
 
-            const unsigned int result =
-                static_cast<unsigned int>(left) + right;
+            case InstructionType::SLEEP: {
+                const std::uint64_t maximumTick =
+                    std::numeric_limits<std::uint64_t>::max();
 
-            const std::uint16_t finalValue =
-                static_cast<std::uint16_t>(
-                    std::min(65535u, result)
+                if (
+                    tick >
+                    maximumTick - instruction.sleepTicks
+                ) {
+                    process.wakeUpTick = maximumTick;
+                }
+                else {
+                    process.wakeUpTick =
+                        tick + instruction.sleepTicks;
+                }
+
+                process.state = ProcessState::WAITING;
+                process.assignedCore = -1;
+
+                break;
+            }
+
+            case InstructionType::FOR:
+                throw std::logic_error(
+                    "Unexpected FOR dispatch"
                 );
-
-            if (!writeVariable(
-                    process,
-                    instruction.destination,
-                    finalValue
-                )) {
-                return StepResult::FINISHED;
-            }
-
-            break;
         }
-
-        case InstructionType::SUBTRACT: {
-            std::uint16_t left = 0;
-            std::uint16_t right = 0;
-
-            if (
-                !readOperand(process, instruction.left, left) ||
-                !readOperand(process, instruction.right, right)
-            ) {
-                return StepResult::FINISHED;
-            }
-
-            const int result =
-                static_cast<int>(left) -
-                static_cast<int>(right);
-
-            const std::uint16_t finalValue =
-                static_cast<std::uint16_t>(
-                    std::max(0, result)
-                );
-
-            if (!writeVariable(
-                    process,
-                    instruction.destination,
-                    finalValue
-                )) {
-                return StepResult::FINISHED;
-            }
-
-            break;
-        }
-
-        case InstructionType::SLEEP: {
-            const std::uint64_t maximumTick =
-                std::numeric_limits<std::uint64_t>::max();
-
-            if (
-                tick >
-                maximumTick - instruction.sleepTicks
-            ) {
-                process.wakeUpTick = maximumTick;
-            }
-            else {
-                process.wakeUpTick =
-                    tick + instruction.sleepTicks;
-            }
-
-            process.state = ProcessState::WAITING;
-            process.assignedCore = -1;
-
-            break;
-        }
-
-        case InstructionType::FOR:
-            throw std::logic_error(
-                "Unexpected FOR dispatch"
-            );
     }
 
     ++process.instructionPointer;

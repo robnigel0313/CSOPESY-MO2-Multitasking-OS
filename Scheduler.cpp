@@ -49,6 +49,12 @@ bool Scheduler::initialize(
 
         processManager = &manager;
         schedulerConfig = config;
+        batchSizes.clear();
+        for (std::uint64_t size = 64; size <= 65536; size *= 2) {
+            if (size >= config.minMemPerProc && size <= config.maxMemPerProc) {
+                batchSizes.push_back(size);
+            }
+        }
 
         cores.clear();
         ready.clear();
@@ -136,7 +142,7 @@ void Scheduler::stopScheduler() {
 bool Scheduler::startGeneration() {
     std::lock_guard<std::mutex> guard(schedulerMutex);
 
-    if (!running.load() || generating) {
+    if (!running.load() || generating || batchSizes.empty()) {
         return false;
     }
 
@@ -376,35 +382,15 @@ void Scheduler::tickOnce() {
                     core.delayRemaining;
         }
 
-    if (result != StepResult::CONTINUE) {
-        auto completedProcess = core.currentProcess;
-
-        bool terminated = false;
-
-    {
-        std::lock_guard<std::mutex> processGuard(
-            completedProcess->mutex
-        );
-
-        terminated =
-            completedProcess->state == ProcessState::TERMINATED;
-    }
-
-    // Sleeping processes keep their virtual memory.
-    // Terminated processes release all resident and paged-out memory.
-    if (terminated) {
-        if (!processManager->unregisterProcessMemory(
-                completedProcess->pid
-            )) {
-            engineError =
-                "Unable to release memory for PID " +
-                std::to_string(completedProcess->pid);
+        if (result != StepResult::CONTINUE) {
+            if (result == StepResult::FINISHED &&
+                !processManager->unregisterProcessMemory(core.currentProcess->pid)) {
+                engineError = "Unable to release memory for PID " +
+                    std::to_string(core.currentProcess->pid);
+            }
+            core.currentProcess.reset();
+            core.quantumUsed = 0;
         }
-    }
-
-    core.currentProcess.reset();
-    core.quantumUsed = 0;
-}
     }
 
     // Generate at the end of the CPU cycle.
@@ -431,11 +417,12 @@ void Scheduler::tickOnce() {
             )
         );
 
+        std::uniform_int_distribution<std::size_t> select(0, batchSizes.size() - 1);
         processManager->createProcess(
             processName,
             schedulerConfig.minIns,
             schedulerConfig.maxIns,
-            schedulerConfig.minMemPerProc
+            batchSizes[select(memoryRandom)]
         );
 
         nextBatchTick =

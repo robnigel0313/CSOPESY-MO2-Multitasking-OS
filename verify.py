@@ -1,4 +1,4 @@
-"""Build and exercise the Member 1 handoff using a GCC-compatible compiler."""
+
 import os
 from pathlib import Path
 import shutil
@@ -11,7 +11,7 @@ SOURCE = ROOT / "SOURCE"
 CORE = (
     "Process.cpp", "ProcessManager.cpp", "Instruction.cpp",
     "InstructionExecutor.cpp", "InstructionGenerator.cpp", "Scheduler.cpp",
-    "config.cpp", "ReportManager.cpp",
+    "config.cpp", "ReportManager.cpp", "BackingStore.cpp", "MemoryManager.cpp",
 )
 
 with tempfile.TemporaryDirectory(prefix="csopesy-member1-") as temporary:
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix="csopesy-member1-") as temporary:
     contains(run("vmstat\ninitialize\ninitialize\nvmstat\nexit\n"),
              "System is not initialized.", "System initialized successfully!",
              "System is already initialized.", "Total CPU ticks:",
-             "Physical memory usage and paging counters unavailable")
+             "Pages paged in: 0")
     contains(run("exit\n"), "emulator shutting down")
     for settings, expected in [
         (config.replace("mem-per-frame 256\n", ""), "Missing configuration setting: mem-per-frame"),
@@ -64,7 +64,9 @@ with tempfile.TemporaryDirectory(prefix="csopesy-member1-") as temporary:
         'screen -s alpha 65536\nexit\nscreen -s tiny 64\nexit\n'
         'screen -s alpha 256\nscreen -r alpha\nexit\n'
         'screen -r missing\nprocess-smi\nscreen -ls\nreport-util\n'
-        'scheduler-start\nscheduler-stop\nexit\n'
+        'scheduler-start\nscheduler-stop\nexit\n',
+        settings=config.replace("min-mem-per-proc 256", "min-mem-per-proc 64")
+                     .replace("max-mem-per-proc 2048", "max-mem-per-proc 65536"),
     )
     contains(output, "Virtual memory: 65536 bytes", "Virtual memory: 64 bytes",
              "Process missing not found.", "name may already exist",
@@ -101,6 +103,28 @@ with tempfile.TemporaryDirectory(prefix="csopesy-member1-") as temporary:
         contains(stdout, "Result; value: 15", "Finished!", "Process calc not found.")
     print("PASS custom program payload, 1/50/51 instructions, execution, and finished process lookup")
 
+    # The address 0x7f spans two 64-byte pages; only one frame fits.
+    settings = config.replace("max-overall-mem 16384", "max-overall-mem 64")
+    config_path.write_text(settings.replace("mem-per-frame 256", "mem-per-frame 64"))
+    with subprocess.Popen(
+        [str(executable)], cwd=run_dir, text=True, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as emulator:
+        emulator.stdin.write(
+            'initialize\nscreen -c invalid 256 "READ x nope"\nscreen -r invalid\n'
+            'screen -c bad 256 "WRITE 0xff 8"\nexit\n'
+            'screen -c calc 256 "DECLARE a 10; ADD a a 5; WRITE 0x7f a; '
+            'READ b 0x7f; PRINT(\"Result: \" + b)"\n'
+        )
+        emulator.stdin.flush()
+        time.sleep(0.45)
+        stdout, stderr = emulator.communicate(
+            "process-smi\nexit\nscreen -r bad\nvmstat\nexit\n", timeout=5)
+        assert emulator.returncode == 0 and not stderr, stderr
+        contains(stdout, "invalid command", "Process invalid not found.",
+                 "Result: 15", "0xFF invalid.", "Used memory: 0 bytes")
+    print("PASS CLI one-frame READ/WRITE, invalid syntax, fault lookup and cleanup")
+
     fixtures = run_dir / ("fixtures" + extension)
     subprocess.run(
         [*flags, str(ROOT / "tests" / "IntegrationFixtures.cpp"),
@@ -109,3 +133,12 @@ with tempfile.TemporaryDirectory(prefix="csopesy-member1-") as temporary:
         check=True,
     )
     subprocess.run([str(fixtures)], check=True)
+
+    member3 = run_dir / ("member3" + extension)
+    subprocess.run(
+        [*flags, str(ROOT / "tests" / "SchedulerInstructionTests.cpp"),
+         str(compiled_objects["CustomProgram.cpp"]),
+         *(compiled_objects[name] for name in CORE), "-o", str(member3)],
+        check=True,
+    )
+    subprocess.run([str(member3)], cwd=run_dir, check=True)

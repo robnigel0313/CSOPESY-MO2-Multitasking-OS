@@ -1,6 +1,7 @@
 #include "CustomProgram.h"
 
 #include <algorithm>
+#include <charconv>
 #include <iomanip>
 #include <regex>
 #include <sstream>
@@ -44,7 +45,18 @@ std::string readVariable(std::istringstream& input) {
     return token;
 }
 
-Instruction compileLine(const std::string& line) {
+std::uint64_t parseAddress(const std::string& token) {
+    if (token.size() < 3 || token[0] != '0' || (token[1] != 'x' && token[1] != 'X')) {
+        invalid();
+    }
+    std::uint64_t address = 0;
+    const auto end = token.data() + token.size();
+    const auto result = std::from_chars(token.data() + 2, end, address, 16);
+    if (result.ec != std::errc{} || result.ptr != end) invalid();
+    return address;
+}
+
+Instruction compileLine(const std::string& line, unsigned depth = 0) {
     static const std::regex print(R"rx(PRINT\s*\(\s*(?:"((?:[^"\\]|\\.)*)"\s*)?(?:\+\s*([A-Za-z_][A-Za-z_0-9]*)\s*)?\))rx");
     std::smatch match;
     if (std::regex_match(line, match, print)) {
@@ -57,8 +69,28 @@ Instruction compileLine(const std::string& line) {
     std::istringstream input(line);
     std::string command;
     input >> command;
-    if (command == "READ" || command == "WRITE" || command == "FOR") {
-        throw std::logic_error("Instruction requires the MO2 program compiler.");
+    if (command == "READ" || command == "WRITE") {
+        std::string first, second, extra;
+        if (!(input >> first >> second) || (input >> extra)) invalid();
+        if (command == "WRITE") {
+            return Instruction::write(parseAddress(first), parseOperand(second));
+        }
+        if (!parseOperand(first).isVariable) invalid();
+        return Instruction::read(first, parseAddress(second));
+    }
+
+    // FOR([instruction; instruction], repeat_count)
+    if (line.compare(0, 3, "FOR") == 0) {
+        static const std::regex loop(R"rx(FOR\s*\(\s*\[(.*)\]\s*,\s*([0-9]+)\s*\))rx");
+        if (depth >= 3 || !std::regex_match(line, match, loop)) invalid();
+        const std::string digits = match[2].str();
+        std::uint64_t repeats = 0;
+        if (std::from_chars(digits.data(), digits.data() + digits.size(), repeats).ec != std::errc{}) invalid();
+        std::vector<Instruction> body;
+        for (const auto& inner : splitCustomProgram('"' + match[1].str() + '"')) {
+            body.push_back(compileLine(inner, depth + 1));
+        }
+        return Instruction::loop(std::move(body), repeats);
     }
 
     if (command == "DECLARE" || command == "ADD" || command == "SUBTRACT") {

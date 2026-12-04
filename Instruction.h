@@ -11,6 +11,8 @@ enum class InstructionType {
     DECLARE,
     ADD,
     SUBTRACT,
+    READ,
+    WRITE,
     SLEEP,
     FOR
 };
@@ -38,6 +40,7 @@ struct Instruction {
     std::string message;
     std::string printVariable;
 
+    std::uint64_t address = 0;
     Operand left;
     Operand right;
 
@@ -68,6 +71,9 @@ struct Instruction {
         Operand left,
         Operand right
     );
+
+    static Instruction read(std::string destination, std::uint64_t address);
+    static Instruction write(std::uint64_t address, Operand value);
 
     static Instruction sleep(std::uint8_t ticks);
 

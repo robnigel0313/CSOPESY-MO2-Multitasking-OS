@@ -59,6 +59,22 @@ Instruction Instruction::subtract(
     return instruction;
 }
 
+Instruction Instruction::read(std::string destination, std::uint64_t address) {
+    Instruction instruction;
+    instruction.type = InstructionType::READ;
+    instruction.destination = std::move(destination);
+    instruction.address = address;
+    return instruction;
+}
+
+Instruction Instruction::write(std::uint64_t address, Operand value) {
+    Instruction instruction;
+    instruction.type = InstructionType::WRITE;
+    instruction.address = address;
+    instruction.left = std::move(value);
+    return instruction;
+}
+
 Instruction Instruction::sleep(std::uint8_t ticks) {
     Instruction instruction;
 
@@ -122,6 +138,7 @@ std::uint64_t countProgram(
                 break;
             }
 
+            case InstructionType::READ:
             case InstructionType::DECLARE:
             case InstructionType::ADD:
             case InstructionType::SUBTRACT: {
@@ -148,6 +165,7 @@ std::uint64_t countProgram(
                 break;
             }
 
+            case InstructionType::WRITE:
             case InstructionType::PRINT:
             case InstructionType::SLEEP:
                 break;

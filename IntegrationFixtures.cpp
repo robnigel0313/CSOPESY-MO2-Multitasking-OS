@@ -30,7 +30,12 @@ int main() {
             "Process must store memory size at publication.");
 
     scheduler.memorySnapshotProvider = [pid = process->pid] {
-        return MemorySnapshot{64, 5, 3, {FrameSnapshot{pid, 2}, std::nullopt}};
+        MemorySnapshot snapshot;
+        snapshot.frameBytes = 64;
+        snapshot.pagedIn = 5;
+        snapshot.pagedOut = 3;
+        snapshot.frames = {FrameSnapshot{pid, 2}, std::nullopt};
+        return snapshot;
     };
     require(scheduler.initialize(processes, settings, false), "Fixture initialization failed.");
     scheduler.tickOnce();

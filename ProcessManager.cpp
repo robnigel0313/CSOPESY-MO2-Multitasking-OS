@@ -1,5 +1,6 @@
 
 #include "ProcessManager.h"
+#include "config.h"
 
 #include <limits>
 #include <utility>
@@ -33,7 +34,7 @@ std::shared_ptr<Process> ProcessManager::insert(
     const bool exhaustedIds =
         nextPid == std::numeric_limits<int>::max();
 
-    if (invalidName || exhaustedIds || memoryBytes == 0) {
+    if (invalidName || exhaustedIds || !isValidMemorySize(memoryBytes)) {
         return nullptr;
     }
 
@@ -78,6 +79,7 @@ std::shared_ptr<Process> ProcessManager::createProcess(
     std::uint64_t memoryBytes
 ) {
     if (
+        !isValidMemorySize(memoryBytes) ||
         minInstructions == 0 ||
         minInstructions > maxInstructions ||
         maxInstructions > 4294967296ULL
@@ -97,7 +99,7 @@ std::shared_ptr<Process> ProcessManager::createProcess(
 
     return insert(
         name,
-        generator.generate(name, instructionCount),
+        generator.generate(name, instructionCount, memoryManager ? memoryBytes : 0),
         memoryBytes
     );
 }
