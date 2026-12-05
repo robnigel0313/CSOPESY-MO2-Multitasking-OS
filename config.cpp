@@ -6,7 +6,7 @@
 #include <limits>
 
 bool isValidMemorySize(std::uint64_t bytes) {
-    return bytes >= 64 && bytes <= 65536 && (bytes & (bytes - 1)) == 0;
+    return bytes >= 8 && bytes <= 65536 && (bytes & (bytes - 1)) == 0;
 }
 
 bool loadConfig(
@@ -47,6 +47,10 @@ bool loadConfig(
             value.front() == '"' &&
             value.back() == '"') {
             value = value.substr(1, value.size() - 2);
+        }
+        
+        if (key == "delay-per-exec") {
+            key = "delays-per-exec";
         }
 
         settings[key] = value;
