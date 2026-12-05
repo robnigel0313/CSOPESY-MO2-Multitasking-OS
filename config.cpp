@@ -59,7 +59,7 @@ bool loadConfig(
         "batch-process-freq",
         "min-ins",
         "max-ins",
-        "delays-per-exec",
+        "delay-per-exec",
         "max-overall-mem",
         "mem-per-frame",
         "min-mem-per-proc",
